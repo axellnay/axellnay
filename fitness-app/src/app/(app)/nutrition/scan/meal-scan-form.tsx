@@ -5,13 +5,32 @@ import { scanMealPhoto, saveMealScanItems } from "@/actions/meal-scan";
 import { Field, Input, Select } from "@/components/ui/field";
 import { Button, SubmitButton } from "@/components/ui/button";
 import { MEAL_TYPE_LABELS } from "@/lib/labels";
+import { compressImageForUpload } from "@/lib/client/compress-image";
 
 type EditableItem = { name: string; kcal: string; proteinG: string; fatG: string; carbG: string };
 
 export function MealScanForm() {
-  const [scanState, scanAction] = useActionState(scanMealPhoto, undefined);
+  const [scanState, scanAction, isScanning] = useActionState(scanMealPhoto, undefined);
   const [saveState, saveAction] = useActionState(saveMealScanItems, undefined);
   const [items, setItems] = useState<EditableItem[] | null>(null);
+  const [isCompressing, setIsCompressing] = useState(false);
+
+  // Manual dispatch so the photo can be compressed client-side first - see
+  // photo-upload-form.tsx for why (serverless request size limits).
+  async function handleScanSubmit(e: React.FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const formData = new FormData(e.currentTarget);
+    const original = formData.get("photo");
+
+    if (original instanceof File && original.size > 0) {
+      setIsCompressing(true);
+      const compressed = await compressImageForUpload(original);
+      setIsCompressing(false);
+      formData.set("photo", compressed);
+    }
+
+    scanAction(formData);
+  }
 
   // Seed the editable list once a scan result comes back (render-time state
   // adjustment, not an effect - see onboarding-form.tsx for the same pattern).
@@ -36,13 +55,16 @@ export function MealScanForm() {
   }
 
   if (!items) {
+    const busy = isCompressing || isScanning;
     return (
-      <form action={scanAction} className="space-y-4">
+      <form onSubmit={handleScanSubmit} className="space-y-4">
         <Field label="Photo du repas" htmlFor="photo">
           <Input id="photo" name="photo" type="file" accept="image/*" required />
         </Field>
         {scanState?.error && <p className="text-sm text-danger">{scanState.error}</p>}
-        <SubmitButton pendingText="Analyse en cours…">Analyser la photo</SubmitButton>
+        <Button type="submit" disabled={busy} className="w-full">
+          {isCompressing ? "Compression…" : isScanning ? "Analyse en cours…" : "Analyser la photo"}
+        </Button>
       </form>
     );
   }

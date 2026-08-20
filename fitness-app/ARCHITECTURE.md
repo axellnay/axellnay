@@ -6,7 +6,7 @@
 - **Database**: PostgreSQL, accessed through Prisma ORM 7 (`@prisma/adapter-pg` driver adapter — Prisma 7 no longer takes the connection string from `schema.prisma`, it's passed to the `PrismaClient` constructor, see `src/lib/prisma.ts`).
 - **Auth**: custom email/password, `bcryptjs` password hashing, opaque session tokens stored in a `AuthSession` DB table and referenced from an `httpOnly` cookie (database sessions, not JWT — see "Auth" below for why).
 - **Charts**: Recharts (weight evolution, per-exercise load progression).
-- **Photo storage**: local disk under `UPLOADS_DIR`, served through an authenticated Route Handler (never a public static URL) — see "Photo storage".
+- **Photo storage**: local disk under `UPLOADS_DIR` for local dev, or Vercel Blob (private access) on serverless hosts — either way served through an authenticated Route Handler, never a public static URL — see "Photo storage".
 
 ## Data model
 
@@ -54,7 +54,14 @@ Custom rather than an auth library, per the brief ("système de comptes simple")
 
 ## Photo storage
 
-Files are written to `UPLOADS_DIR/<userId>/<uuid>.<ext>` on local disk and never placed under `public/`. They're only readable through `GET /photos/[id]`, a Route Handler that loads the `ProgressPhoto` row, checks `row.userId === session.userId` (or `session.role === 'ADMIN'` is deliberately **not** enough — see Functionality 7 below), and streams the file. This satisfies "jamais visibles par les autres utilisateurs" without needing a cloud bucket to start; swapping the storage backend later (S3/R2) only touches `src/lib/storage.ts`.
+`src/lib/storage.ts` has two backends behind one `savePhoto`/`readPhoto`/`deletePhotoFile` interface, selected by whether `BLOB_READ_WRITE_TOKEN` is set:
+
+- **Local disk** (default, no env var needed) — files go to `UPLOADS_DIR/<userId>/<uuid>.<ext>`, never under `public/`. Fine for local dev, but a non-starter on serverless hosts whose filesystem is ephemeral (a photo written during one request may simply not exist for the next).
+- **Vercel Blob, `access: 'private'`** (when deployed on Vercel with a Blob store linked) — same guarantee, backed by real object storage instead of a local volume.
+
+Either way, photos are never served from a public URL directly. They're only readable through `GET /api/photos/[id]`, a Route Handler that loads the `ProgressPhoto` row, checks `row.userId === session.userId` (`session.role === 'ADMIN'` is deliberately **not** enough — see Functionality 7 below), and streams the file server-side. This satisfies "jamais visibles par les autres utilisateurs" regardless of which storage backend is active.
+
+Uploads are also compressed client-side (`src/lib/client/compress-image.ts`, resized to ≤1600px + re-encoded JPEG) before they ever reach the server — phone camera photos routinely exceed serverless platforms' request-body limits (Vercel: 4.5MB), and this sidesteps that regardless of host.
 
 ## Multi-account privacy (Functionality 7)
 

@@ -41,6 +41,27 @@ Ouvre [http://localhost:3000](http://localhost:3000). Le **premier compte créé
 devient automatiquement administrateur (voir "Multi-comptes" dans ARCHITECTURE.md) ; tous les
 comptes suivants sont des utilisateurs normaux.
 
+## Déploiement (Vercel)
+
+Pour un lien accessible depuis n'importe quel téléphone (pas seulement en local) :
+
+1. Sur [vercel.com](https://vercel.com), importer le repo GitHub. **Root Directory : `fitness-app`**
+   (l'app n'est pas à la racine du repo).
+2. Onglet **Storage** du projet → créer une base **Postgres** (ex. intégration Neon) : ça configure
+   automatiquement une variable de connexion. Vérifie qu'une variable nommée exactement `DATABASE_URL`
+   existe dans Settings → Environment Variables (renomme-la si l'intégration en a créé une autre).
+3. Onglet **Storage** → créer un store **Blob** : ça ajoute automatiquement `BLOB_READ_WRITE_TOKEN`,
+   nécessaire car le stockage local sur disque ne fonctionne pas sur une plateforme serverless (voir
+   ARCHITECTURE.md § "Photo storage").
+4. (Optionnel) ajouter `ANTHROPIC_API_KEY` pour activer le scan photo de repas.
+5. Une fois `DATABASE_URL` connu, lancer une fois depuis ta machine (pas besoin de le refaire à
+   chaque déploiement) :
+   ```bash
+   DATABASE_URL="<valeur copiée depuis Vercel>" npx prisma migrate deploy
+   DATABASE_URL="<valeur copiée depuis Vercel>" npx prisma db seed
+   ```
+6. Redéployer si besoin (Vercel redéploie automatiquement à chaque push sur la branche configurée).
+
 ## Scripts
 
 - `npm run dev` — serveur de développement
