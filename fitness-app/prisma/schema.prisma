@@ -1,0 +1,389 @@
+// Prisma schema for the multi-user fitness tracking app.
+// See ARCHITECTURE.md at the repo root for the rationale behind these models.
+
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ---------------------------------------------------------------------------
+// Enums
+// ---------------------------------------------------------------------------
+
+enum Role {
+  USER
+  ADMIN
+}
+
+enum Sex {
+  MALE
+  FEMALE
+  OTHER
+}
+
+enum Goal {
+  WEIGHT_LOSS
+  MUSCLE_GAIN
+  RECOMPOSITION
+  MAINTENANCE
+}
+
+enum ExperienceLevel {
+  BEGINNER
+  INTERMEDIATE
+  ADVANCED
+}
+
+// Ordered from least to most equipment available. Also reused on Exercise to
+// mean "minimum tier required", so a user can do the exercise if their own
+// EquipmentAccess is >= the exercise's.
+enum EquipmentAccess {
+  BODYWEIGHT_ONLY
+  HOME_LIMITED
+  FULL_GYM
+}
+
+// How active the person is outside of planned training sessions (job, commute,
+// daily steps). Used as the TDEE activity multiplier together with training
+// frequency - kept separate from ExperienceLevel and sessionsPerWeek.
+enum DailyActivityLevel {
+  SEDENTARY
+  LIGHT
+  MODERATE
+  ACTIVE
+  VERY_ACTIVE
+}
+
+enum DietaryPreference {
+  OMNIVORE
+  VEGETARIAN
+  VEGAN
+}
+
+enum MuscleGroup {
+  CHEST
+  BACK
+  SHOULDERS
+  BICEPS
+  TRICEPS
+  ABS
+  GLUTES
+  QUADS
+  HAMSTRINGS
+  CALVES
+  FULL_BODY
+  CARDIO
+}
+
+enum SplitType {
+  FULL_BODY
+  UPPER_LOWER
+  PUSH_PULL_LEGS
+}
+
+enum PhotoAngle {
+  FRONT
+  SIDE
+  BACK
+  OTHER
+}
+
+enum MealType {
+  BREAKFAST
+  LUNCH
+  DINNER
+  SNACK
+}
+
+enum FoodLogSource {
+  MANUAL
+  PHOTO_SCAN
+}
+
+// ---------------------------------------------------------------------------
+// Accounts & auth
+// ---------------------------------------------------------------------------
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String
+  role         Role     @default(USER)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  profile           Profile?
+  authSessions      AuthSession[]
+  nutritionPrograms NutritionProgram[]
+  workoutPrograms   WorkoutProgram[]
+  workoutLogs       WorkoutLog[]
+  bodyWeightLogs    BodyWeightLog[]
+  progressPhotos    ProgressPhoto[]
+  foodLogs          FoodLog[]
+}
+
+// A logged-in session (not to be confused with a workout session / WorkoutLog).
+// The cookie holds a random, high-entropy token; only its SHA-256 hash is
+// stored here (`tokenHash`), so a database leak alone can't be replayed as a
+// live session. Deleting the row kills the session everywhere immediately.
+model AuthSession {
+  id        String   @id @default(cuid())
+  tokenHash String   @unique
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([userId])
+}
+
+// One profile per user - the onboarding form writes this, and it's the input
+// to the program generator (see Functionality 2).
+model Profile {
+  id     String @id @default(cuid())
+  userId String @unique
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  // Basics
+  age             Int
+  sex             Sex
+  heightCm        Float
+  currentWeightKg Float
+
+  // Goal & priorities
+  goal                 Goal
+  priorityMuscleGroups MuscleGroup[]
+
+  // Training constraints
+  sessionsPerWeek        Int
+  sessionDurationMinutes Int
+  equipmentAccess        EquipmentAccess
+  experienceLevel        ExperienceLevel
+  dailyActivityLevel     DailyActivityLevel @default(LIGHT)
+
+  // Diet constraints
+  allergies         String[] // predefined codes: gluten, lactose, nuts, eggs, shellfish, soy, fish...
+  allergiesOther    String?
+  dietaryPreference DietaryPreference @default(OMNIVORE)
+  dislikedFoods     String[]
+  preferredFoods    String[]
+
+  batchCookingOk        Boolean @default(false)
+  cookingTimePerMealMin Int     @default(30)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
+// ---------------------------------------------------------------------------
+// Generated programs (Functionality 2)
+// ---------------------------------------------------------------------------
+
+// Snapshot of a generated nutrition plan. Re-generating creates a new row and
+// flips isActive so history of past targets is kept for free.
+model NutritionProgram {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isActive    Boolean  @default(true)
+  generatedAt DateTime @default(now())
+
+  tdeeKcal   Int
+  targetKcal Int
+  proteinG   Int
+  fatG       Int
+  carbG      Int
+  notes      String?
+
+  meals MealSuggestion[]
+
+  @@index([userId, isActive])
+}
+
+model MealSuggestion {
+  id                 String           @id @default(cuid())
+  nutritionProgramId String
+  nutritionProgram   NutritionProgram @relation(fields: [nutritionProgramId], references: [id], onDelete: Cascade)
+
+  mealType      MealType
+  name          String
+  description   String
+  approxKcal    Int
+  proteinG      Int
+  fatG          Int
+  carbG         Int
+  batchFriendly Boolean  @default(false)
+  prepMinutes   Int      @default(20)
+
+  @@index([nutritionProgramId])
+}
+
+// Snapshot of a generated workout split. Same versioning strategy as
+// NutritionProgram.
+model WorkoutProgram {
+  id          String   @id @default(cuid())
+  userId      String
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  isActive    Boolean  @default(true)
+  generatedAt DateTime @default(now())
+
+  splitType       SplitType
+  sessionsPerWeek Int
+  notes           String?
+
+  days WorkoutProgramDay[]
+
+  @@index([userId, isActive])
+}
+
+model WorkoutProgramDay {
+  id        String         @id @default(cuid())
+  programId String
+  program   WorkoutProgram @relation(fields: [programId], references: [id], onDelete: Cascade)
+
+  order      Int
+  name       String // "Upper A", "Full Body 1", ...
+  focusAreas MuscleGroup[]
+
+  exercises WorkoutProgramExercise[]
+
+  @@index([programId])
+}
+
+model WorkoutProgramExercise {
+  id    String            @id @default(cuid())
+  dayId String
+  day   WorkoutProgramDay @relation(fields: [dayId], references: [id], onDelete: Cascade)
+
+  exerciseId String
+  exercise   Exercise @relation(fields: [exerciseId], references: [id])
+
+  order       Int
+  sets        Int
+  repsMin     Int
+  repsMax     Int
+  restSeconds Int
+  notes       String?
+
+  @@index([dayId])
+  @@index([exerciseId])
+}
+
+// Shared exercise catalog (not user-owned) used both by the generator and by
+// free-form workout logging.
+model Exercise {
+  id           String          @id @default(cuid())
+  name         String          @unique
+  muscleGroups MuscleGroup[]
+  equipment    EquipmentAccess // minimum tier required to perform it
+  minLevel     ExperienceLevel @default(BEGINNER)
+  isCompound   Boolean         @default(false)
+  description  String?
+
+  programExercises    WorkoutProgramExercise[]
+  workoutLogExercises WorkoutLogExercise[]
+}
+
+// ---------------------------------------------------------------------------
+// Tracking (Functionality 3, 4, 5, 6)
+// ---------------------------------------------------------------------------
+
+model WorkoutLog {
+  id           String  @id @default(cuid())
+  userId       String
+  user         User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  programDayId String? // optional link back to the plan day it fulfills
+
+  date      DateTime
+  name      String
+  notes     String?
+  completed Boolean  @default(true)
+
+  exercises WorkoutLogExercise[]
+
+  @@index([userId, date])
+}
+
+model WorkoutLogExercise {
+  id           String     @id @default(cuid())
+  workoutLogId String
+  workoutLog   WorkoutLog @relation(fields: [workoutLogId], references: [id], onDelete: Cascade)
+
+  exerciseId String
+  exercise   Exercise @relation(fields: [exerciseId], references: [id])
+  order      Int
+
+  sets WorkoutSet[]
+
+  @@index([workoutLogId])
+  @@index([exerciseId])
+}
+
+model WorkoutSet {
+  id                   String             @id @default(cuid())
+  workoutLogExerciseId String
+  workoutLogExercise   WorkoutLogExercise @relation(fields: [workoutLogExerciseId], references: [id], onDelete: Cascade)
+
+  setNumber Int
+  reps      Int
+  weightKg  Float
+  rpe       Float?
+
+  @@index([workoutLogExerciseId])
+}
+
+model BodyWeightLog {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  date     DateTime
+  weightKg Float
+  note     String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+}
+
+model ProgressPhoto {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  date        DateTime
+  angle       PhotoAngle @default(OTHER)
+  storagePath String // relative path under UPLOADS_DIR, never a public URL
+  note        String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+}
+
+model FoodLog {
+  id     String @id @default(cuid())
+  userId String
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  date        DateTime
+  mealType    MealType
+  description String
+  quantity    Float?
+  unit        String?
+  kcal        Int
+  proteinG    Int
+  fatG        Int
+  carbG       Int
+  source      FoodLogSource @default(MANUAL)
+  photoPath   String?
+
+  createdAt DateTime @default(now())
+
+  @@index([userId, date])
+}
